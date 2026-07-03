@@ -338,8 +338,6 @@
   .badge-collector { background: rgba(46,204,113,.15); color: var(--success); }
   .page-title { font-size: 1.2rem; font-weight: 800; color: var(--primary); margin-bottom: 16px; }
   /* ── SITES WATERMARK ── */
-  #sites-watermark { display: flex; justify-content: center; padding: 8px 0 16px; pointer-events: none; }
-  #sites-watermark img { width: 240px; height: 240px; opacity: 0.07; border-radius: 16px; }
   .sub-title { font-size: .85rem; color: var(--text-dim); margin-bottom: 14px; }
   .back-btn {
     display: flex; align-items: center; gap: 6px;
@@ -430,7 +428,7 @@
 
   <!-- MAIN APP (shown when authed) -->
   <header id="header" style="display:none;">
-    <span id="header-title">WDC Field <span style="font-size:.65rem;opacity:.5;font-weight:400">v26</span></span>
+    <span id="header-title">WDC Field <span style="font-size:.65rem;opacity:.5;font-weight:400">v27</span></span>
     <div id="online-badge" title="Connection status"></div>
     <span id="header-user"></span>
   </header>
@@ -440,7 +438,6 @@
     <!-- SITES VIEW -->
     <div id="view-sites" class="view active">
       <div class="page-title">Field Sites</div>
-      <div id="sites-watermark"><img src="WDC_fieldApp.png" alt=""></div>
       <div id="sites-list"></div>
     </div>
 
