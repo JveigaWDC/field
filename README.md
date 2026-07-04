@@ -49,19 +49,19 @@ Field teams use this app to log paleontological specimens at the moment of disco
 ```
 wdc-field/
 ├── index.html              # Complete single-file PWA
-├── sw.js                   # Service worker (stale-while-revalidate caching)
+├── sw.js                   # Service worker (network-first shell + auto-update)
 ├── manifest.json           # PWA manifest for home screen install
 ├── WDC_fieldApp.png        # Splash screen / app icon
-├── supabase-schema.sql     # Full database schema — run once in Supabase SQL Editor
-├── SCHEMA.md               # Complete schema reference and Darwin Core crosswalk
 └── README.md               # This file
 ```
+
+The database schema and reference data live in the **`supabase`** repo (`schema.sql`, `reference-schema.sql`, `reference-genera.sql`).
 
 ---
 
 ## Database Schema
 
-The schema lives in `supabase-schema.sql`. Six tables:
+The schema lives in the `supabase` repo (`schema.sql`). Six tables:
 
 | Table | DwC Class | Description |
 |-------|-----------|-------------|
@@ -72,7 +72,7 @@ The schema lives in `supabase-schema.sql`. Six tables:
 | `media` | associatedMedia | Photos and files |
 | `audit_log` | — | Full before/after snapshots of every change to locations and occurrences |
 
-See `SCHEMA.md` for the full field-by-field reference including Darwin Core term mappings.
+See the `supabase` repo (README + `schema.sql`) for the full field-by-field reference and Darwin Core term mappings.
 
 ---
 
@@ -81,7 +81,7 @@ See `SCHEMA.md` for the full field-by-field reference including Darwin Core term
 ### 1. Database
 
 1. Create a [Supabase](https://supabase.com) project
-2. Open **SQL Editor** → paste the contents of `supabase-schema.sql` → **Run**
+2. Open **SQL Editor** → run the `supabase` repo scripts in order (`schema.sql`, `reference-schema.sql`, `reference-genera.sql`) — see its README
 3. Go to **Authentication → URL Configuration** and set:
    - **Site URL**: `https://{your-github-org}.github.io`
    - **Redirect URLs**: `https://{your-github-org}.github.io/**`
@@ -176,7 +176,7 @@ Field app labels map to standard DwC terms:
 | Associations | `associated_occurrences` | associatedOccurrences |
 | GPS | `decimal_latitude` / `decimal_longitude` | decimalLatitude / decimalLongitude |
 
-Full crosswalk in `SCHEMA.md`.
+Full crosswalk in the `supabase` repo.
 
 ---
 
