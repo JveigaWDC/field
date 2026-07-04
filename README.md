@@ -111,11 +111,12 @@ Push to GitHub. Enable **GitHub Pages** from the repo settings (source: main bra
 | Role | Description |
 |------|-------------|
 | `intern` | Field data entry; create and edit own records |
-| `staff` | Field data entry; create and edit own records |
-| `registrar` | Collections management; read audit log |
+| `staff` | Field data entry + cataloging; create/edit records |
 | `management` | Edit any record; archive sites; read audit log |
 | `researcher` | Read access |
 | `admin` | Full access; manage users via admin app |
+
+*(The former `registrar` role was merged into `staff`.)*
 
 All permissions are enforced by Supabase Row Level Security — not just the UI.
 
