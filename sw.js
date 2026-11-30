@@ -18,6 +18,7 @@ const APP_SHELL  = [
   './WDC_fieldApp.png'
 ];
 
+const matchOwn = request => caches.open(CACHE_NAME).then(cache => cache.match(request));
 self.addEventListener('install', event => {
   // Take over as soon as installed — don't wait for old tabs to close.
   self.skipWaiting();
@@ -30,7 +31,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith("wdc-field-v") && k !== CACHE_NAME).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -44,6 +45,7 @@ self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return; // never cache writes
   const url = new URL(req.url);
+  if (url.href.startsWith(new URL('staging/', self.registration.scope).href)) return;
 
   // ── Supabase API + storage: straight to network ─────────────
   // The app handles its own offline behaviour (local cache + queue),
@@ -53,7 +55,7 @@ self.addEventListener('fetch', event => {
   // ── CDN libraries (versioned, immutable): cache-first ───────
   if (url.hostname.includes('jsdelivr.net') || url.hostname.includes('cdn.')) {
     event.respondWith(
-      caches.match(req).then(cached => cached || fetch(req).then(res => {
+      matchOwn(req).then(cached => cached || fetch(req).then(res => {
         if (res && res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then(c => c.put(req, copy));
@@ -83,7 +85,7 @@ self.addEventListener('fetch', event => {
           return res;
         })
         .catch(() =>
-          caches.match(req).then(c => c || (isDoc ? caches.match('./index.html') : undefined))
+          matchOwn(req).then(c => c || (isDoc ? matchOwn('./index.html') : undefined))
         )
     );
     return;
