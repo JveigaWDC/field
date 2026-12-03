@@ -1122,13 +1122,18 @@ function openPhotoDB() {
     req.onerror = () => reject(req.error);
   });
 }
-async function storePhotoIDB(data) {
+async function storePhotosIDB(photos) {
   const db = await openPhotoDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('photos', 'readwrite');
-    const req = tx.objectStore('photos').add(data);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    const store = tx.objectStore('photos');
+    const ids = [];
+    tx.oncomplete = () => { db.close(); resolve(ids); };
+    tx.onabort = () => { db.close(); reject(tx.error); };
+    for (const photo of photos) {
+      const req = store.add(photo);
+      req.onsuccess = () => ids.push(req.result);
+    }
   });
 }
 async function getPhotoIDB(id) {
@@ -1400,7 +1405,7 @@ async function onAuthSuccess(user, password) {
   await loadOccurrences();
   updateOnlineBadge();
   // Sync anything captured during a prior offline session.
-  if (getQueue().length) flushQueue().then(() => { loadLocationsCache(); loadOccurrences(); updateSettingsQueue(); });
+  flushQueue().then(() => { loadLocationsCache(); loadOccurrences(); updateSettingsQueue(); });
 }
 
 // Offline bypass session: identity restored from device credentials, no live JWT.
@@ -2049,7 +2054,7 @@ function renderOccurrenceCards(items, append = false) {
         <div style="flex:1;min-width:0;">
           <div class="card-title">${occ.catalogNumber || (occ.catalog_pending ? '<span style="opacity:.7;font-style:italic;">Pending — # on sync</span>' : '—')}</div>
           <div class="card-sub">${occ.scientific_name || 'Unidentified'} ${occ.verbatim_element ? '· '+occ.verbatim_element : ''}</div>
-          <div class="card-meta">${fmtDate(occ.eventDate)}${occ.locations ? ' · '+occ.locations.site_code : ''}</div>
+          <div class="card-meta">${fmtDate(occ.eventDate)}${occ.locations ? ' · '+occ.locations.site_code : ''}${occ.sync_status === 'local' ? ' · Pending sync' : ''}</div>
         </div>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="width:18px;height:18px;color:var(--text-dim);flex-shrink:0;margin-top:3px;"><polyline points="9 18 15 12 9 6"/></svg>
       </div>
@@ -2561,44 +2566,19 @@ function removePhoto(idx, thumbEl) {
   document.querySelectorAll('.photo-thumb .photo-seq').forEach((el, i) => el.textContent = pad3(i+1));
 }
 
-async function uploadPendingPhotos(occurrenceId, catalogNumber) {
-  const locId = document.getElementById('occ-location-id').value;
-  const loc = locationsCache.find(l => l.id === locId);
-  const siteCode = loc?.site_code || 'UNKNOWN';
-  // Pending = no catalog number yet (offline). Defer the final path until sync,
-  // after a real catalog number is assigned. Mark with the occurrence id + site.
-  const pending = !catalogNumber;
-
-  for (let i = 0; i < pendingPhotos.length; i++) {
-    const photo = pendingPhotos[i];
-    const seq = i + 1;
-    const filename = pending ? null : `${catalogNumber}_photo-${pad3(seq)}.jpg`;
-    const storagePath = pending ? null : `${siteCode}/${catalogNumber}/${filename}`;
-
-    if (!pending && navigator.onLine) {
-      try {
-        const blob = await fetch(photo.dataUrl).then(r => r.blob());
-        const { error: upErr } = await sb.storage.from('media').upload(storagePath, blob, { contentType: 'image/jpeg', upsert: true });
-        if (!upErr) {
-          await sb.from('media').insert({
-            occurrence_id: occurrenceId,
-            storage_path: storagePath,
-            filename,
-            sequence_number: seq,
-            media_type: 'image/jpeg',
-            created_by: currentUser.id
-          });
-        } else {
-          await storePhotoIDB({ dataUrl: photo.dataUrl, occurrenceId, storagePath, filename, seq, catalogNumber, siteCode, pending: false });
-        }
-      } catch (e) {
-        await storePhotoIDB({ dataUrl: photo.dataUrl, occurrenceId, storagePath, filename, seq, catalogNumber, siteCode, pending: false });
-      }
-    } else {
-      // Offline, or no catalog number yet — queue in IDB; path resolved at sync.
-      await storePhotoIDB({ dataUrl: photo.dataUrl, occurrenceId, storagePath, filename, seq, catalogNumber: catalogNumber || null, siteCode, pending });
-    }
-  }
+function queueSpecimenPhotos(occurrenceId, locationId, catalogNumber) {
+  if (!pendingPhotos.length) return Promise.resolve([]);
+  const siteCode = locationsCache.find(l => l.id === locationId)?.site_code || 'UNKNOWN';
+  return storePhotosIDB(pendingPhotos.map((photo, index) => {
+    const seq = index + 1;
+    const filename = catalogNumber ? `${catalogNumber}_photo-${pad3(seq)}.jpg` : null;
+    return {
+      mediaId: genUUID(), dataUrl: photo.dataUrl, occurrenceId, seq,
+      catalogNumber: catalogNumber || null, siteCode, filename,
+      storagePath: filename ? `${siteCode}/${catalogNumber}/${filename}` : null,
+      pending: !catalogNumber
+    };
+  }));
 }
 
 async function syncPendingPhotos() {
@@ -2607,19 +2587,25 @@ async function syncPendingPhotos() {
   for (const photo of photos) {
     // Skip photos whose owning occurrence hasn't been assigned a path yet.
     if (photo.pending || !photo.storagePath) continue;
+    if (getQueue().some(item => item.table === 'occurrences' && item.localId === photo.occurrenceId)) continue;
     try {
       const blob = await fetch(photo.dataUrl).then(r => r.blob());
       const { error: upErr } = await sb.storage.from('media').upload(photo.storagePath, blob, { contentType: 'image/jpeg', upsert: true });
       if (!upErr) {
-        await sb.from('media').insert({
+        if (!photo.mediaId) {
+          photo.mediaId = genUUID();
+          await updatePhotoIDB(photo);
+        }
+        const { error: mediaError } = await sb.from('media').upsert({
+          id: photo.mediaId,
           occurrence_id: photo.occurrenceId,
           storage_path: photo.storagePath,
           filename: photo.filename,
           sequence_number: photo.seq,
           media_type: 'image/jpeg',
           created_by: currentUser.id
-        });
-        await deletePhotoIDB(photo.id);
+        }, { onConflict: 'id', ignoreDuplicates: true });
+        if (!mediaError) await deletePhotoIDB(photo.id);
       }
     } catch (e) { /* keep for next sync */ }
   }
@@ -2647,6 +2633,8 @@ async function saveOccurrence() {
   }
 
   const btn = document.getElementById('save-occ-btn');
+  if (btn.disabled) return;
+  const saveLabel = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = '<div class="spinner"></div> Saving…';
 
@@ -2726,9 +2714,8 @@ async function saveOccurrence() {
   };
   if (isNew) data.created_at = new Date().toISOString();
 
-  // Enqueue
-  enqueue({ action: 'upsert', table: 'occurrences', data, localId: occId, timestamp: Date.now() });
-  updateOnlineBadge();
+  const specimen = { action: 'upsert', table: 'occurrences', data, localId: occId, timestamp: Date.now() };
+  const writes = [specimen];
 
   // Chain of custody for new occurrence
   if (isNew) {
@@ -2743,52 +2730,65 @@ async function saveOccurrence() {
       created_at: new Date().toISOString(),
       created_by: currentUser.id
     };
-    enqueue({ action: 'upsert', table: 'custody_events', data: custodyEvent, localId: custodyEvent.id, timestamp: Date.now() });
+    writes.push({ action: 'upsert', table: 'custody_events', data: custodyEvent, localId: custodyEvent.id, timestamp: Date.now() });
   }
 
-  btn.disabled = false;
-  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> Save Specimen';
-
-  // Upload photos
-  if (pendingPhotos.length > 0) {
-    await uploadPendingPhotos(occId, catalogNumber);
-    pendingPhotos = [];
+  let photoIds = [];
+  try {
+    photoIds = await queueSpecimenPhotos(occId, locationId, catalogNumber);
+    setQueue([...getQueue().filter(item => item.localId !== occId), ...writes]);
+  } catch (error) {
+    for (const id of photoIds) void deletePhotoIDB(id);
+    errEl.textContent = 'Unable to save on this device. Keep this form open and try again.';
+    errEl.style.display = 'block';
+    return;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = saveLabel;
   }
 
-  // Update site's associated_taxa if this taxon is new to the site
-  if (sciName && sciName !== 'Indeterminate' && sciName !== 'Other' && locationId) {
-    const site = locationsCache.find(l => l.id === locationId);
-    if (site && !(site.associated_taxa || []).includes(sciName)) {
-      const newTaxa = [...(site.associated_taxa || []), sciName];
-      site.associated_taxa = newTaxa; // update local cache immediately
-      if (navigator.onLine) {
-        await sb.from('locations').update({ associated_taxa: newTaxa }).eq('id', locationId);
-      }
-    }
-  }
-
-  // Reset edit state before re-rendering the list.
+  pendingPhotos = [];
   editingOccurrenceId = null;
-
-  // Try to flush
-  if (navigator.onLine) {
-    await flushQueue();
-    await loadOccurrences();
-    showToast('Specimen saved and synced');
-  } else {
-    // Offline: re-render immediately from cache + queue so the new
-    // "Pending" specimen shows up right away (it was just enqueued).
-    await loadOccurrences();
-    showToast('Saved offline — will sync when online');
-  }
-
+  updateOnlineBadge();
+  activeSiteId = locationId;
+  occurrencesOffset = 0;
+  occurrencesAllLoaded = true;
+  renderOccurrenceCards(getCachedOccurrences(locationId));
   showView('specimens');
+  showToast('Saved on this device — pending sync');
+
+  if (navigator.onLine) {
+    void flushQueue().then(() => {
+      if (activeSiteId === locationId && document.getElementById('view-specimens').classList.contains('active')) {
+        occurrencesAllLoaded = true;
+        renderOccurrenceCards(getCachedOccurrences(locationId));
+      }
+    }).catch(error => console.warn('Specimen sync failed; queued changes will be retried', error));
+  }
 }
 
 // ════════════════════════════════════════════════════════════
 //  SYNC / FLUSH QUEUE
 // ════════════════════════════════════════════════════════════
-async function flushQueue() {
+let activeFlush;
+let flushRequested = false;
+
+function flushQueue() {
+  flushRequested = true;
+  if (!activeFlush) {
+    activeFlush = (async () => {
+      let synced = 0;
+      while (flushRequested) {
+        flushRequested = false;
+        synced += await syncQueuedChanges();
+      }
+      return synced;
+    })().finally(() => { activeFlush = null; });
+  }
+  return activeFlush;
+}
+
+async function syncQueuedChanges() {
   if (!navigator.onLine) return 0;
   // A valid Supabase session is required for writes (RLS). If we only have an
   // offline-bypass session, defer syncing until the user re-authenticates.
@@ -2797,7 +2797,6 @@ async function flushQueue() {
   needsReauth = false;
 
   const q = getQueue();
-  if (!q.length) return 0;
 
   const counters = {}; // per-prefix counter to avoid intra-batch collisions
   let synced = 0;
@@ -2823,21 +2822,25 @@ async function flushQueue() {
         }
         // Strip app-only flags that aren't real DB columns.
         delete payload.catalog_pending;
+        if (item.table === 'occurrences') payload.sync_status = 'synced';
 
         const { error } = await sb.from(item.table).upsert(payload, { onConflict: 'id' });
         err = error;
-        // Reflect the assigned number back into the queue item + caches on success.
         if (!err && item.table === 'occurrences') {
-          item.data.catalogNumber = payload.catalogNumber;
-          delete item.data.catalog_pending;
+          cacheOccurrences(payload.location_id, [payload]);
+          const site = locationsCache.find(l => l.id === payload.location_id);
+          const taxon = payload.scientific_name;
+          if (site && taxon && taxon !== 'Indeterminate' && !(site.associated_taxa || []).includes(taxon)) {
+            const associated_taxa = [...(site.associated_taxa || []), taxon];
+            const { error } = await withTimeout(sb.from('locations').update({ associated_taxa }).eq('id', site.id));
+            if (!error) site.associated_taxa = associated_taxa;
+          }
         }
       }
       if (!err) {
-        dequeue(item.localId);
+        const remaining = getQueue();
+        setQueue(remaining.filter(queued => queued.localId !== item.localId || queued.timestamp !== item.timestamp));
         synced++;
-        if (item.table === 'occurrences') {
-          await sb.from('occurrences').update({ sync_status: 'synced' }).eq('id', item.localId);
-        }
       }
     } catch (e) { /* skip this item, retry next time */ }
   }
